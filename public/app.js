@@ -105,7 +105,20 @@ const desk = createDesk({
 function notice(text) {
   $('notice').textContent = text || '';
   $('notice').hidden = !text;
+  if (text) popup(text);
 }
+
+/** Every warning also pops up, once per message, so nobody misses a limit. */
+const popupsShown = new Set();
+function popup(text, title = 'Heads up') {
+  if (!text || popupsShown.has(text)) return;
+  popupsShown.add(text);
+  const box = $('popup');
+  $('popupTitle').textContent = title;
+  $('popupText').textContent = text;
+  if (!box.open) box.showModal();
+}
+$('popupOk').addEventListener('click', () => $('popup').close());
 
 function setScreen(screen) {
   phone.dataset.screen = screen;
@@ -233,6 +246,11 @@ function updateInbox(messages) {
   if (!messages) return;
   const fresh = messages.filter((m) => !state.seen.has(m.id));
   state.inbox = messages;
+  // The phone checks for new messages every few seconds. Redraw only when
+  // something changed, so the thread does not flicker or jump while being read.
+  const signature = JSON.stringify(messages);
+  if (signature === state.inboxSignature) return;
+  state.inboxSignature = signature;
   renderThread($('thread'), messages, { onDecide });
   $('threadEmpty').hidden = messages.length > 0;
   for (const m of fresh) {
@@ -453,12 +471,14 @@ function resetCallScreen() {
   notice('');
   stopPolling();
   state.inbox = [];
+  state.inboxSignature = null;
   state.seen.clear();
   state.unread = 0;
   state.sttErrors = 0;
   state.quietTurns = 0;
   state.lastSaid = '';
   state.voiceNoticeShown = false;
+  popupsShown.clear();
   renderThread($('thread'), [], { onDecide });
   $('threadEmpty').hidden = false;
   updateBadges();
@@ -724,6 +744,9 @@ function finish(agent) {
 
 function showTransfer(agent) {
   setPhase('transfer');
+  if (agent.handoffReason === 'turn_limit') {
+    popup('This demo call reached its limit of 20 replies, so it is being handed to a person. Start a new call to try again.', 'Call limit reached');
+  }
   const urgent = agent.handoffReason === 'emergency';
   const badge = $('transferBadge');
   badge.textContent = urgent ? 'Priority line' : 'Transferring';
@@ -737,7 +760,7 @@ function showTransfer(agent) {
   const rows = [
     ['What you said', agent.summary || agent.problem],
     ['Car', agent.car && agent.car.name !== 'Not given' ? agent.car.name : null],
-    ['Area', agent.area && agent.area.name !== 'Bangalore' ? agent.area.name : null],
+    ['Area', agent.area && agent.area.name !== 'Area not given' ? agent.area.name : null],
   ];
   for (const [label, value] of rows) {
     if (!value) continue;
@@ -891,8 +914,13 @@ function showEngines() {
   if ((state.cfg.brain === 'claude' || state.cfg.speech === 'sarvam') && limits.callsLeft != null) {
     items.push(['AI calls left today', String(limits.callsLeft), limits.callsLeft > 0 ? 'on' : 'warn']);
   }
+  // Which engines are on is for the team, not callers: shown only on a local
+  // build (localhost), or on any host with ?status in the address.
+  const showStatus = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
+    || new URLSearchParams(location.search).has('status');
+  $('engines').hidden = !showStatus;
   $('engines').innerHTML = '';
-  for (const [label, value, mode] of items) {
+  if (showStatus) for (const [label, value, mode] of items) {
     const li = document.createElement('li');
     if (mode !== 'on') li.className = mode;
     li.append(`${label} `);

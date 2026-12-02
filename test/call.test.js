@@ -155,10 +155,16 @@ test('Picking by position on the quotes card', async () => {
 });
 
 test('Unknown car and area are kept as spoken; non-answers are asked again', async () => {
-  const known = await play('en', ['need a general service', 'I have a Skoda Rapid', 'I am in Kengeri', 'yes']);
+  // An area we do not know: the city is asked once, then the garages are from that city.
+  const cityAsked = await play('en', ['need a general service', 'I have a Skoda Rapid', 'I am in Kengeri']);
+  assert.equal(cityAsked.agent.step, 'city');
+  assert.equal(cityAsked.say, 'Which city is that in?');
+  await call.handleTurn(cityAsked.callId, 'Bangalore');
+  const known = await call.handleTurn(cityAsked.callId, 'yes');
   assert.equal(known.agent.status, 'booked');
   assert.equal(known.agent.car.name, 'Skoda Rapid');
-  assert.equal(known.agent.area.name, 'Kengeri');
+  assert.equal(known.agent.area.name, 'Kengeri, Bengaluru');
+  assert.equal(known.agent.area.city, 'Bengaluru');
 
   const unsure = await play('en', ['need a general service', "I don't know"]);
   assert.equal(unsure.agent.step, 'car');
@@ -235,4 +241,86 @@ test('Every language has every phrase and every message', () => {
     for (const key of Object.keys(PHRASES.en)) assert.ok(PHRASES[lang.id][key], `${lang.id} is missing phrase "${key}"`);
     for (const key of Object.keys(MESSAGES.en)) assert.ok(MESSAGES[lang.id][key], `${lang.id} is missing message "${key}"`);
   }
+});
+
+test('Across India: quotes come from garages in the caller\'s city', async () => {
+  const garagesIn = (city) => require('../server/pricing').catalogue.garages.filter((g) => g.city === city).map((g) => g.name.en);
+  for (const [lang, lines, area, city] of [
+    ['en', ['My AC is not cooling', 'Creta', 'Andheri Mumbai', 'yes'], 'Andheri', 'mumbai'],
+    ['ta', ['என் கார் ஏசி வேலை செய்யல', 'ஸ்விஃப்ட்', 'அண்ணா நகர் சென்னை', 'ஆமா'], 'Anna Nagar', 'chennai'],
+    ['hi', ['मेरी गाड़ी का एसी ठंडा नहीं कर रहा', 'क्रेटा', 'करोल बाग दिल्ली', 'हाँ'], 'Karol Bagh', 'delhi'],
+    ['te', ['నా కారు స్టార్ట్ అవ్వడం లేదు', 'స్విఫ్ట్', 'కూకట్‌పల్లి', 'అవును'], 'Kukatpally', 'hyderabad'],
+    ['en', ['My AC is not cooling', 'Swift', 'Indiranagar', 'yes'], 'Indiranagar', 'bengaluru'],
+  ]) {
+    const r = await play(lang, lines);
+    assert.equal(r.agent.status, 'booked', lines.join(' / '));
+    assert.equal(r.agent.area.name, area);
+    assert.ok(garagesIn(city).includes(r.agent.booking.garage), `${r.agent.booking.garage} is not in ${city}`);
+  }
+  // A place named in another city is not taken for Bangalore's Indiranagar.
+  const lucknow = await play('en', ['My AC is not cooling', 'Swift', 'Indira Nagar Lucknow']);
+  assert.equal(lucknow.agent.status, 'handoff');
+  assert.equal(lucknow.agent.handoffReason, 'no_coverage');
+  assert.match(lucknow.say, /do not have partner garages there yet. I am transferring your call/);
+  // A city we cover, said on its own, is enough.
+  const pune = await play('en', ['My AC is not cooling', 'Swift', 'Pune']);
+  assert.equal(pune.agent.step, 'choose');
+  assert.ok(garagesIn('pune').includes(pune.agent.quote.options[0].garage));
+});
+
+test('A short answer heard as another language does not switch the call', async () => {
+  const quoted = await play('ta', ['என் கார் ஏசி வேலை செய்யல', 'ஸ்விஃப்ட்', 'அண்ணா நகர் சென்னை']);
+  assert.equal(quoted.agent.step, 'choose');
+  // Speech recognition guesses Telugu or Kannada for a one-word Tamil "yes".
+  for (const [word, guess] of [['ஆமா', 'te'], ['అవును', 'te'], ['ಹೌದು', 'kn'], ['ok', 'en'], ['haan', 'hi']]) {
+    const c = call.startCall({ lang: 'ta' });
+    await call.handleTurn(c.callId, 'என் கார் ஏசி வேலை செய்யல');
+    const r = await call.handleTurn(c.callId, word, guess);
+    assert.equal(r.lang, 'ta', `${word} heard as ${guess}`);
+  }
+  const booked = await call.handleTurn(quoted.callId, 'ஆமா', 'te');
+  assert.equal(booked.agent.status, 'booked');
+  assert.equal(booked.lang, 'ta');
+});
+
+test('A real sentence in another language still switches the call', async () => {
+  const c = call.startCall({ lang: 'ta' });
+  const r = await call.handleTurn(c.callId, 'मेरी गाड़ी का एसी ठंडा नहीं कर रहा', 'hi');
+  assert.equal(r.lang, 'hi');
+  const e = call.startCall({ lang: 'ta' });
+  const r2 = await call.handleTurn(e.callId, 'my car AC is not cooling at all', 'en');
+  assert.equal(r2.lang, 'en');
+});
+
+test('Naming a garage books that garage, not the suggested one', async () => {
+  const { catalogue } = require('../server/pricing');
+  // As in a real call: "don't want that? <garage>-car, book <garage>-car", in Tamil.
+  const quoted = await play('ta', ['என் கார் ஏசி வேலை செய்யல', 'ஸ்விஃப்ட்', 'கோரமங்கலா']);
+  const pick = quoted.agent.quote.options.find((o) => !o.suggested);
+  const g = catalogue.garages.find((x) => x.name.en === pick.garage);
+  const word = g.name.ta.split(' ')[0];
+  const r = await call.handleTurn(quoted.callId, `காம்பேடி வேணா? ${word}க்கார், ${word}க்கார் புக் பண்ணுங்க.`);
+  assert.equal(r.agent.status, 'booked');
+  assert.equal(r.agent.booking.garage, pick.garage);
+
+  // In English letters, another spelling, after turning down the suggested one.
+  const en = await play('en', ['My AC is not cooling', 'Swift', 'Koramangala']);
+  const other = en.agent.quote.options.find((o) => !o.suggested);
+  const suggested = en.agent.quote.options.find((o) => o.suggested);
+  const spelt = other.garage.split(' ')[0].replace(/i$/, 'hi');
+  // A "not" in the sentence means it checks before booking.
+  const asked = await call.handleTurn(en.callId, `not ${suggested.garage.split(' ')[0]}, book ${spelt} please`);
+  assert.match(asked.say, new RegExp(`^${other.garage}.*Shall I book it\\?$`));
+  const r2 = await call.handleTurn(en.callId, 'yes');
+  assert.equal(r2.agent.status, 'booked');
+  assert.equal(r2.agent.booking.garage, other.garage);
+});
+
+test('Garages in other cities can be picked by their name too', async () => {
+  const q = await play('en', ['My AC is not cooling', 'Swift', 'Andheri Mumbai']);
+  const other = q.agent.quote.options.find((o) => !o.suggested);
+  const place = other.garage.replace(/ (Auto Works|Car Care|Motors|Wheels|Garage|Auto Hub)$/, '');
+  const r = await call.handleTurn(q.callId, `yes, book ${place}`);
+  assert.equal(r.agent.status, 'booked');
+  assert.equal(r.agent.booking.garage, other.garage);
 });

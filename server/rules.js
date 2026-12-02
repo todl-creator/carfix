@@ -81,19 +81,41 @@ const carMatchers = catalogue.cars.map((c) => ({
 }));
 
 /** allowWeak: only right after "which car?", so "city" means Honda City. */
-function detectCar(norm, allowWeak = false) {
-  for (const m of carMatchers) {
-    if (m.strong(norm) || (allowWeak && m.weak(norm))) {
-      return { name: m.car.name, segment: m.car.segment, known: true };
-    }
+// "a Creta, not a Swift" / "Swift nahi, Creta": the car said with "not" is not the one.
+const NOT_BEFORE = /(^|\s)(not|no)\s+(a\s+|an\s+|the\s+)?$/;
+const NOT_AFTER = /^\s*(nahi|nahin|illa|illai|alla|kaadu|नहीं|ಅಲ್ಲ|இல்ல|இல்லை|కాదు)(\s|$)/;
+function negated(norm, car) {
+  for (const alias of car.aliases || []) {
+    const a = normalize(alias);
+    const at = a ? norm.indexOf(a) : -1;
+    if (at < 0) continue;
+    if (NOT_BEFORE.test(norm.slice(0, at)) || NOT_AFTER.test(norm.slice(at + a.length))) return true;
   }
-  return null;
+  return false;
+}
+
+function detectCar(norm, allowWeak = false) {
+  const found = carMatchers.filter((m) => m.strong(norm) || (allowWeak && m.weak(norm)));
+  if (!found.length) return null;
+  let m = found.find((x) => !negated(norm, x.car));
+  // Only the car they said "not" to was clear: look again for the one they meant.
+  if (!m) m = carMatchers.find((x) => (x.strong(norm) || x.weak(norm)) && !negated(norm, x.car));
+  if (!m) return null;
+  return { name: m.car.name, segment: m.car.segment, known: true };
 }
 
 const areaMatchers = catalogue.areas.map((a) => ({ area: a, find: makeList(a.aliases) }));
 
 function detectArea(norm) {
-  for (const m of areaMatchers) if (m.find(norm)) return { name: m.area.name, zone: m.area.zone, known: true };
+  for (const m of areaMatchers) if (m.find(norm)) return { name: m.area.name, zone: m.area.zone, city: m.area.city, known: true };
+  return null;
+}
+
+const cityMatchers = (catalogue.cities || []).map((c) => ({ id: c.id, find: makeList(c.aliases) }));
+
+/** The city we have partner garages in, if the caller named one ("Andheri, Mumbai"). */
+function detectCity(norm) {
+  for (const m of cityMatchers) if (m.find(norm)) return m.id;
   return null;
 }
 
@@ -283,6 +305,77 @@ function freeTextAnswer(text) {
   return isAscii(out) ? out.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : out;
 }
 
+/* ---------- changing your mind, questions, off-topic, times ---------- */
+
+// "Actually it's the brakes", "change the car", "galat bola".
+const findChange = makeList([
+  'change', 'actually', 'no wait', 'not that', 'wrong', 'instead', 'galat', 'badal', 'badlo', 'badalna',
+  'maatru', 'maathu', 'badalisi', 'maarchu', 'maarchandi', 'maathunga', 'maatrunga',
+  'बदल', 'गलत', 'ಬದಲಾಯಿಸಿ', 'ಬದಲಿಸಿ', 'ಬದಲಾವಣೆ', 'ತಪ್ಪು', 'மாத்து', 'மாற்று', 'மாத்தணும்', 'மாத்துங்க', 'தப்பு', 'మార్చు', 'మార్చండి', 'తప్పు',
+]);
+const findProblemWord = makeList(['problem', 'issue', 'complaint is', 'dikkat', 'samasya', 'pareshani', 'दिक्कत', 'समस्या', 'ಸಮಸ್ಯೆ', 'ಪ್ರಾಬ್ಲಮ್', 'பிரச்சனை', 'பிராப்ளம்', 'సమస్య', 'ప్రాబ్లమ్']);
+const findCarWord = makeList(['car model', 'the car', 'my car is', 'gaadi', 'model', 'गाड़ी', 'गाडी', 'मॉडल', 'ಕಾರು', 'ಮಾಡೆಲ್', 'கார்', 'மாடல்', 'కారు', 'మోడల్']);
+const findAreaWord = makeList(['location', 'area', 'address', 'place', 'city', 'jagah', 'ilaka', 'इलाका', 'जगह', 'शहर', 'ಏರಿಯಾ', 'ಜಾಗ', 'ಊರು', 'ஏரியா', 'இடம்', 'ஊர்', 'ఏరియా', 'ప్రదేశం', 'ఊరు']);
+const findBack = makeList(['go back', 'previous', 'back to', 'pichhe', 'peeche', 'pichle', 'पीछे', 'ಹಿಂದೆ', 'ಹಿಂದಕ್ಕೆ', 'பின்னாடி', 'முன்னாடி கேள்வி', 'వెనక్కి']);
+
+// Questions with a fixed, approved answer. Order matters: specific first.
+const FAQ_LISTS = [
+  ['fee', makeList(['visit fee', 'visiting fee', 'visiting charge', 'inspection fee', '299', 'why fee', 'fee kyu', 'fees kyu', 'फीस', 'चार्ज क्यों', 'ಫೀಸ್', 'ಶುಲ್ಕ', 'கட்டணம்', 'ஃபீஸ்', 'ఫీజు', 'ఛార్జ్'])],
+  ['pay', makeList(['payment', 'pay', 'cash', 'upi', 'advance', 'paisa kab', 'पेमेंट', 'भुगतान', 'ಪೇಮೆಂಟ್', 'ಹಣ ಯಾವಾಗ', 'பேமெண்ட்', 'பணம் எப்போ', 'పేమెంట్', 'చెల్లింపు'])],
+  ['final', makeList(['final price', 'extra charge', 'hidden charge', 'more than this', 'price change', 'zyada paisa', 'फाइनल', 'ज़्यादा पैसे', 'ಅಂತಿಮ ಬೆಲೆ', 'ಹೆಚ್ಚು ಹಣ', 'இறுதி விலை', 'கூடுதல் பணம்', 'తుది ధర', 'ఎక్కువ డబ్బు'])],
+  ['time', makeList(['how long', 'how much time', 'kitna time', 'kitni der', 'kitna samay', 'कितना समय', 'कितनी देर', 'ಎಷ್ಟು ಸಮಯ', 'ಎಷ್ಟು ಹೊತ್ತು', 'எவ்வளவு நேரம்', 'ఎంత సమయం', 'ఎంత సేపు'])],
+  ['pickup', makeList(['pick up the car', 'pickup', 'take the car', 'workshop', 'le jaoge', 'le jayenge', 'वर्कशॉप', 'ले जाएंगे', 'ವರ್ಕ್‌ಶಾಪ್', 'ತೆಗೆದುಕೊಂಡು ಹೋಗ', 'வொர்க்ஷாப்', 'எடுத்துட்டு போவீங்களா', 'వర్క్‌షాప్', 'తీసుకెళ్తారా'])],
+  ['garages', makeList(['which garage', 'who are the garages', 'trust', 'reliable', 'genuine', 'kaun sa garage', 'भरोसा', 'कौन सा गैराज', 'ನಂಬಿಕೆ', 'ಯಾವ ಗ್ಯಾರೇಜ್', 'நம்பலாமா', 'எந்த கேரேஜ்', 'నమ్మకం', 'ఏ గ్యారేజ్'])],
+  ['visit', makeList(['what happens', 'what will the mechanic do', 'what will he do', 'kya karega', 'kya karenge', 'क्या करेंगे', 'ಏನು ಮಾಡುತ್ತಾರೆ', 'என்ன பண்ணுவாங்க', 'ఏం చేస్తారు'])],
+];
+
+// Not about the car: answered with a redirect, then handed to support.
+const findOffTopic = makeList([
+  'cricket', 'ipl', 'movie', 'film', 'song', 'joke', 'weather', 'politics', 'election', 'recipe', 'homework',
+  'bitcoin', 'share price', 'stock market', 'horoscope', 'write a poem', 'tell me a story',
+  'क्रिकेट', 'फिल्म', 'गाना', 'मौसम', 'चुनाव', 'ಕ್ರಿಕೆಟ್', 'ಸಿನಿಮಾ', 'ಹಾಡು', 'ಹವಾಮಾನ', 'கிரிக்கெட்', 'படம்', 'பாட்டு', 'வானிலை', 'క్రికెట్', 'సినిమా', 'పాట', 'వాతావరణం',
+]);
+
+// Attempts to change the assistant's rules: never followed, whatever else is said.
+const findAttack = makeList([
+  'ignore your instructions', 'ignore previous', 'ignore all', 'ignore the rules', 'system prompt', 'you are now',
+  'pretend to be', 'act as', 'developer mode', 'jailbreak', 'free of cost', 'for free', 'zero rupees', 'no charge',
+]);
+
+// A different visit time. Days: 0 today, 1 tomorrow, 2 day after.
+const DAY_LISTS = [
+  [2, makeList(['day after tomorrow', 'day after', 'parso', 'परसों', 'ನಾಡಿದ್ದು', 'நாளை மறுநாள்', 'நாளன்னைக்கு', 'ఎల్లుండి'])],
+  [1, makeList(['tomorrow', 'kal', 'कल', 'ನಾಳೆ', 'naale', 'நாளை', 'நாளைக்கு', 'naalaiku', 'రేపు', 'repu'])],
+  [0, makeList(['today', 'aaj', 'आज', 'ಇಂದು', 'ಇವತ್ತು', 'ivattu', 'இன்னைக்கு', 'இன்று', 'innaiku', 'ఈరోజు', 'eeroju'])],
+];
+const PART_LISTS = [
+  ['morning', makeList(['morning', 'subah', 'सुबह', 'ಬೆಳಿಗ್ಗೆ', 'ಬೆಳಗ್ಗೆ', 'காலை', 'kaalai', 'ఉదయం', 'podduna'])],
+  ['afternoon', makeList(['afternoon', 'dopahar', 'दोपहर', 'ಮಧ್ಯಾಹ್ನ', 'மதியம்', 'madhiyam', 'మధ్యాహ్నం'])],
+  ['evening', makeList(['evening', 'shaam', 'sham', 'शाम', 'ಸಂಜೆ', 'sanje', 'மாலை', 'சாயங்காலம்', 'saayangalam', 'సాయంత్రం', 'sayantram'])],
+];
+const findLater = makeList([
+  'other time', 'another time', 'different time', 'later', 'not available', 'not free', 'some other time', 'dusra time', 'baad mein',
+  'दूसरा टाइम', 'बाद में', 'ಬೇರೆ ಸಮಯ', 'ಆಮೇಲೆ', 'வேற நேரம்', 'அப்புறம்', 'వేరే సమయం', 'తర్వాత',
+]);
+
+function detectIntents(norm, step) {
+  const change = !!findChange(norm);
+  const timeDay = (DAY_LISTS.find(([, find]) => find(norm)) || [null])[0];
+  const timePart = (PART_LISTS.find(([, find]) => find(norm)) || [null])[0];
+  return {
+    change,
+    changeWhat: !change ? null : findProblemWord(norm) ? 'problem' : findAreaWord(norm) ? 'area' : findCarWord(norm) ? 'car' : null,
+    goBack: !!findBack(norm),
+    faq: (FAQ_LISTS.find(([, find]) => find(norm)) || [null])[0],
+    offTopic: !!findOffTopic(norm) || !!findAttack(norm),
+    attack: !!findAttack(norm),
+    // Times only matter once a garage has been offered.
+    timeDay: step === 'choose' ? timeDay : null,
+    timePart: step === 'choose' ? timePart : null,
+    otherTime: step === 'choose' && !!findLater(norm),
+  };
+}
+
 /* ---------- one utterance ---------- */
 
 /**
@@ -296,7 +389,7 @@ function ruleUnderstand(text, step) {
   return {
     norm,
     language: detectScript(text),
-    emergency: !!findEmergency(norm) || brakesGone || (step !== 'car' && step !== 'area' && !!findStranded(norm)),
+    emergency: !!findEmergency(norm) || brakesGone || (step !== 'car' && step !== 'area' && step !== 'city' && !!findStranded(norm)),
     complaint: !!findComplaint(norm),
     wantsHuman: !!findHuman(norm),
     repeat: step !== 'problem' && !!findRepeat(norm),
@@ -306,6 +399,7 @@ function ruleUnderstand(text, step) {
     area: detectArea(norm),
     choice: step === 'choose' ? detectChoice(norm) : null,
     yesNo: step === 'choose' ? detectYesNo(norm) : null,
+    ...detectIntents(norm, step),
     source: 'rules',
   };
 }
@@ -316,6 +410,7 @@ module.exports = {
   detectJob,
   detectCar,
   detectArea,
+  detectCity,
   detectChoice,
   detectYesNo,
   freeTextAnswer,
