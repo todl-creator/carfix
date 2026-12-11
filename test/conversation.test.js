@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { call, play } = require('./helpers');
 const { catalogue } = require('../server/pricing');
+const rules = require('../server/rules');
 
 const garagesIn = (city) => catalogue.garages.filter((g) => g.city === city).map((g) => g.name.en);
 
@@ -43,6 +44,29 @@ test('A second problem remembered later is added to the same visit', async () =>
   assert.equal(ta.lang, 'ta');
 });
 
+test('"Oil change" and "something is wrong" add a problem; they are not a change of mind', async () => {
+  const q = await play('en', ['My brakes are making noise', 'Swift', 'Koramangala']);
+  const oil = await call.handleTurn(q.callId, 'I also need an oil change');
+  assert.deepEqual(oil.agent.job.codes, ['BRK-SVC', 'GEN-SVC']);
+  assert.match(oil.say, /^Okay, I have added general service\./);
+
+  const q2 = await play('en', ['My AC is not cooling', 'Swift', 'Indiranagar']);
+  const wrong = await call.handleTurn(q2.callId, 'something is wrong with the brakes too');
+  assert.deepEqual(wrong.agent.job.codes, ['AC-SVC', 'BRK-SVC']);
+
+  // "भी" (also) adds; "अभी" (now) is a different word.
+  const hi = await play('hi', ['मेरी गाड़ी का एसी ठंडा नहीं कर रहा', 'क्रेटा', 'करोल बाग दिल्ली', 'ब्रेक भी खराब है']);
+  assert.deepEqual(hi.agent.job.codes, ['AC-SVC', 'BRK-SVC']);
+  assert.equal(rules.ruleUnderstand('ब्रेक भी खराब है', 'choose').addProblem, true);
+  assert.equal(rules.ruleUnderstand('अभी ब्रेक खराब है', 'choose').addProblem, false);
+  assert.equal(rules.ruleUnderstand('I need an oil change', 'choose').change, false);
+  assert.equal(rules.ruleUnderstand('that is wrong, it is the clutch', 'choose').change, true);
+
+  // A real correction still replaces.
+  const fix = await play('en', ['My AC is not cooling', 'Swift', 'Koramangala', 'no wait, I said it wrong, it is the brakes']);
+  assert.deepEqual(fix.agent.job.codes, ['BRK-SVC']);
+});
+
 test('Changing the car or the place after the quotes gives new quotes', async () => {
   const q = await play('en', ['My AC is not cooling', 'Swift', 'Koramangala']);
   const swiftPrice = q.agent.quote.options[0].price;
@@ -76,6 +100,17 @@ test('Questions get a fixed answer, then the call carries on', async () => {
   assert.match(time.say, /one to two hours/);
   const hi = await play('hi', ['मेरी गाड़ी का एसी ठंडा नहीं कर रहा', 'क्रेटा', 'करोल बाग दिल्ली', 'पेमेंट कब करना है?']);
   assert.match(hi.say, /पेमेंट करते हैं/);
+
+  // Asking if it is free is a fair question, never "off topic", however often it is asked.
+  const free = await play('en', ['My brakes are making noise', 'Swift', 'Koramangala', 'Is the inspection for free?']);
+  assert.match(free.say, /^The 299 rupee visit is for the mechanic/);
+  const again = await call.handleTurn(free.callId, 'can you do it for free?');
+  assert.equal(again.agent.status, 'in_progress');
+  assert.equal(again.agent.step, 'choose');
+
+  // "Not free tomorrow" is about time, and "no charge" is a battery problem, not the fee.
+  const battery = await play('en', ['My AC is not cooling', 'Swift, and the battery has no charge']);
+  assert.doesNotMatch(battery.say, /299 rupee visit/);
 });
 
 test('Off-topic talk is redirected once, then handed to support', async () => {

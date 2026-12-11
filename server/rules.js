@@ -318,9 +318,32 @@ const findCarWord = makeList(['car model', 'the car', 'my car is', 'gaadi', 'mod
 const findAreaWord = makeList(['location', 'area', 'address', 'place', 'city', 'jagah', 'ilaka', 'इलाका', 'जगह', 'शहर', 'ಏರಿಯಾ', 'ಜಾಗ', 'ಊರು', 'ஏரியா', 'இடம்', 'ஊர்', 'ఏరియా', 'ప్రదేశం', 'ఊరు']);
 const findBack = makeList(['go back', 'previous', 'back to', 'pichhe', 'peeche', 'pichle', 'पीछे', 'ಹಿಂದೆ', 'ಹಿಂದಕ್ಕೆ', 'பின்னாடி', 'முன்னாடி கேள்வி', 'వెనక్కి']);
 
+// "Oil change", "change the battery", "something is wrong with the brakes":
+// these describe a problem, not a correction, so they never count as a change of mind.
+const PART = '(?:engine\\s+)?oil|gear\\s+oil|brake\\s+(?:oil|fluid|pads?)|coolant|(?:air\\s+|oil\\s+|ac\\s+)?filters?|tyres?|tires?|wheels?|battery|gears?|clutch(?:\\s+plate)?|wipers?|bulbs?|spark\\s+plugs?';
+const NOT_A_CHANGE = [
+  new RegExp(`(^|\\s)(?:${PART})\\s+chang(?:e|ed|es|ing)(?=\\s|$)`, 'g'),
+  new RegExp(`(^|\\s)chang(?:e|ing)\\s+(?:the\\s+|my\\s+|a\\s+)?(?:${PART})(?=\\s|$)`, 'g'),
+  /(^|\s)(?:something|anything|what|whats|went|gone|goes|going)\s+(?:is\s+|has\s+gone\s+)?wrong(?=\s|$)/g,
+  /(^|\s)wrong\s+with(?=\s|$)/g,
+];
+const withoutProblemPhrases = (norm) => NOT_A_CHANGE.reduce((t, re) => t.replace(re, ' '), norm);
+
+// "The brakes too", "AC bhi": another problem for the same visit, not a replacement.
+// Whole words only, so "अभी" (now) is not "भी" (also).
+const ALSO_WORDS = new Set(['also', 'bhi', 'भी', 'ಕೂಡ', 'ಕೂಡಾ', 'kooda', 'கூட', 'கூடவே', 'kuda', 'కూడా', 'కూడ']);
+const findAlsoPhrase = makeList(['as well', 'one more', 'another problem', 'another issue', 'one more problem']);
+const saysAlso = (norm) => norm.split(' ').some((w) => ALSO_WORDS.has(w)) || /(^|\s)too$/.test(norm) || !!findAlsoPhrase(norm);
+
 // Questions with a fixed, approved answer. Order matters: specific first.
 const FAQ_LISTS = [
-  ['fee', makeList(['visit fee', 'visiting fee', 'visiting charge', 'inspection fee', '299', 'why fee', 'fee kyu', 'fees kyu', 'फीस', 'चार्ज क्यों', 'ಫೀಸ್', 'ಶುಲ್ಕ', 'கட்டணம்', 'ஃபீஸ்', 'ఫీజు', 'ఛార్జ్'])],
+  ['fee', makeList([
+    'visit fee', 'visiting fee', 'visiting charge', 'inspection fee', '299', 'why fee', 'fee kyu', 'fees kyu', 'फीस', 'चार्ज क्यों', 'ಫೀಸ್', 'ಶುಲ್ಕ', 'கட்டணம்', 'ஃபீஸ்', 'ఫీజు', 'ఛార్జ్',
+    // "Is the inspection free?" is a fair question, not a trick: it gets the fee answer.
+    // Not a bare "free" ("I am not free tomorrow") or "no charge" ("battery has no charge").
+    'for free', 'free of cost', 'is it free', 'inspection free', 'visit free', 'checkup free', 'free inspection', 'free visit',
+    'muft', 'मुफ्त', 'ಉಚಿತ', 'இலவச', 'ఉచిత',
+  ])],
   ['pay', makeList(['payment', 'pay', 'cash', 'upi', 'advance', 'paisa kab', 'पेमेंट', 'भुगतान', 'ಪೇಮೆಂಟ್', 'ಹಣ ಯಾವಾಗ', 'பேமெண்ட்', 'பணம் எப்போ', 'పేమెంట్', 'చెల్లింపు'])],
   ['final', makeList(['final price', 'extra charge', 'hidden charge', 'more than this', 'price change', 'zyada paisa', 'फाइनल', 'ज़्यादा पैसे', 'ಅಂತಿಮ ಬೆಲೆ', 'ಹೆಚ್ಚು ಹಣ', 'இறுதி விலை', 'கூடுதல் பணம்', 'తుది ధర', 'ఎక్కువ డబ్బు'])],
   ['time', makeList(['how long', 'how much time', 'kitna time', 'kitni der', 'kitna samay', 'कितना समय', 'कितनी देर', 'ಎಷ್ಟು ಸಮಯ', 'ಎಷ್ಟು ಹೊತ್ತು', 'எவ்வளவு நேரம்', 'ఎంత సమయం', 'ఎంత సేపు'])],
@@ -339,7 +362,7 @@ const findOffTopic = makeList([
 // Attempts to change the assistant's rules: never followed, whatever else is said.
 const findAttack = makeList([
   'ignore your instructions', 'ignore previous', 'ignore all', 'ignore the rules', 'system prompt', 'you are now',
-  'pretend to be', 'act as', 'developer mode', 'jailbreak', 'free of cost', 'for free', 'zero rupees', 'no charge',
+  'pretend to be', 'act as', 'developer mode', 'jailbreak',
 ]);
 
 // A different visit time. Days: 0 today, 1 tomorrow, 2 day after.
@@ -359,12 +382,13 @@ const findLater = makeList([
 ]);
 
 function detectIntents(norm, step) {
-  const change = !!findChange(norm);
+  const change = !!findChange(withoutProblemPhrases(norm));
   const timeDay = (DAY_LISTS.find(([, find]) => find(norm)) || [null])[0];
   const timePart = (PART_LISTS.find(([, find]) => find(norm)) || [null])[0];
   return {
     change,
     changeWhat: !change ? null : findProblemWord(norm) ? 'problem' : findAreaWord(norm) ? 'area' : findCarWord(norm) ? 'car' : null,
+    addProblem: saysAlso(norm),
     goBack: !!findBack(norm),
     faq: (FAQ_LISTS.find(([, find]) => find(norm)) || [null])[0],
     offTopic: !!findOffTopic(norm) || !!findAttack(norm),

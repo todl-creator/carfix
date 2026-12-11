@@ -486,7 +486,8 @@ function merge(r, ai, step, text) {
     yesNo: step === 'choose' ? (r.yesNo === 'no' ? 'no' : ai?.yesNo || r.yesNo) : null,
     change: r.change || ['change_problem', 'change_car', 'change_area'].includes(ai?.intent),
     changeWhat: { change_problem: 'problem', change_car: 'car', change_area: 'area' }[ai?.intent] || r.changeWhat,
-    addProblem: ai?.intent === 'add_problem',
+    // "Also" / "too" / "bhi" from the rules counts, unless Claude heard a clear replacement.
+    addProblem: ai?.intent === 'add_problem' || (r.addProblem && ai?.intent !== 'change_problem'),
     goBack: r.goBack || ai?.intent === 'go_back',
     faq: ai ? (ai.intent === 'question' ? ai.faq : null) || r.faq : r.faq,
     // Either ear can spot an attempt to drag the call off topic.
