@@ -16,7 +16,8 @@ services:
         sync: false
       - key: SARVAM_API_KEY
         sync: false
-      - key: DAILY_AI_CALL_LIMIT
-        value: "30"
-      - key: DAILY_AI_CALLS_PER_VISITOR
-        value: "5"
+      # For judging day: lifts the per-visitor limits (everyone on one Wi-Fi
+      # shares an IP address) and raises the daily cap to 250 AI calls.
+      # Set to "false" afterwards to go back to 30 a day, 5 per visitor.
+      - key: EVENT_MODE
+        value: "true"

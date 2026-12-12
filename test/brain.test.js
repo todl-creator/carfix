@@ -151,3 +151,30 @@ test('The reply is checked: unknown codes dropped, prices never spoken', () => {
   assert.equal(s.choice, 'option_2');
   assert.equal(brain.sanitize({ ...blank, language: 'fr' }).language, null);
 });
+
+test('Claude copying back what we know does not change the quote or skip a "say that again"', async () => {
+  // Found by `npm run sweep`: Claude echoed "Anna Nagar, Chennai" with a time request, and
+  // the AC job with a repeat request, which re-quoted for "today" and skipped the question.
+  fakeClaude([
+    { ...blank, language: 'ta', job_codes: ['AC-SVC'], confidence: 'medium', follow_up_question: 'காற்று வருதா, ஆனா குளிர்ச்சி இல்லையா?', problem_summary: 'AC not working.' },
+    { ...blank, language: 'ta', repeat: true, job_codes: ['AC-SVC'], confidence: 'high', problem_summary: 'AC not working.', intent: 'answer' },
+  ]);
+  const r = call.startCall({ lang: 'ta' });
+  const asked = await call.handleTurn(r.callId, 'ஏசி வேலை செய்யல');
+  const again = await call.handleTurn(r.callId, 'மறுபடியும் சொல்லுங்க');
+  assert.equal(again.agent.step, 'problem');
+  assert.equal(again.say, asked.say, 'the follow-up question is said again');
+
+  fakeClaude([
+    { ...blank, language: 'ta', job_codes: ['AC-SVC'], confidence: 'high', problem_summary: 'AC not working.', intent: 'answer' },
+    { ...blank, language: 'ta', job_codes: ['AC-SVC'], confidence: 'high', car: 'Maruti Swift', area: 'Anna Nagar, Chennai', intent: 'other_time', time_day: 1, time_part: 'evening' },
+  ]);
+  const c = call.startCall({ lang: 'ta' });
+  await call.handleTurn(c.callId, 'என் கார் ஏசி வேலை செய்யல');
+  await call.handleTurn(c.callId, 'ஸ்விஃப்ட்');
+  const quoted = await call.handleTurn(c.callId, 'அண்ணா நகர் சென்னை');
+  assert.equal(quoted.agent.step, 'choose');
+  const later = await call.handleTurn(c.callId, 'நாளைக்கு சாயங்காலம் வர முடியுமா?');
+  assert.match(later.say, /நாளை/, 'offers tomorrow');
+  assert.doesNotMatch(later.say, /மாத்திட்டேன்/, 'not treated as a new place');
+});

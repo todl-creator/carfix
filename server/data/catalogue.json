@@ -47,7 +47,7 @@
       "describe": "Car will not start, slow cranking, clicking on start, battery keeps draining, battery warning light.",
       "name": { "en": "starting problem check", "hi": "स्टार्टिंग की जाँच", "kn": "ಸ್ಟಾರ್ಟಿಂಗ್ ತಪಾಸಣೆ", "ta": "ஸ்டார்ட்டிங் பரிசோதனை", "te": "స్టార్టింగ్ చెకప్" },
       "causes": { "en": "the battery, the alternator or the starter", "hi": "बैटरी, अल्टरनेटर या स्टार्टर", "kn": "ಬ್ಯಾಟರಿ, ಆಲ್ಟರ್ನೇಟರ್ ಅಥವಾ ಸ್ಟಾರ್ಟರ್", "ta": "பேட்டரி, ஆல்டர்னேட்டர் அல்லது ஸ்டார்ட்டர்", "te": "బ్యాటరీ, ఆల్టర్నేటర్ లేదా స్టార్టర్" },
-      "keywords": ["battery", "self start", "not starting", "won't start", "wont start", "does not start", "doesn't start", "start nahi", "start nahin", "बैटरी", "बैट्री", "स्टार्ट नहीं", "चालू नहीं", "ಬ್ಯಾಟರಿ", "ಸ್ಟಾರ್ಟ್ ಆಗ", "பேட்டரி", "ஸ்டார்ட் ஆக", "బ్యాటరీ", "స్టార్ట్ అవ్వ", "స్టార్ట్ కావ"]
+      "keywords": ["battery", "self start", "not starting", "won't start", "wont start", "does not start", "doesn't start", "start nahi", "start nahin", "start aagtilla", "start agtilla", "start aagthilla", "start aaguthilla", "start agutilla", "start aagala", "start agala", "start aagale", "start aagalai", "start aagave illa", "start avvatledu", "start avvatle", "start avvadam ledu", "start kavatledu", "बैटरी", "बैट्री", "स्टार्ट नहीं", "चालू नहीं", "ಬ್ಯಾಟರಿ", "ಸ್ಟಾರ್ಟ್ ಆಗ", "பேட்டரி", "ஸ்டார்ட் ஆக", "బ్యాటరీ", "స్టార్ట్ అవ్వ", "స్టార్ట్ కావ"]
     },
     {
       "code": "SUSP-DIAG", "kind": "inspect", "where": "workshop", "range": [1500, 9000],

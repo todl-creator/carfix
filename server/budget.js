@@ -20,6 +20,8 @@ let aiCalls = 0;
 let perVisitor = new Map();
 let sarvamUsedUp = false;
 let claudeUsedUp = false;
+// Anthropic refused the key itself: no Claude until a key check passes again.
+let claudeKeyRejected = false;
 
 function rollOver() {
   const today = clock().toISOString().slice(0, 10);
@@ -59,6 +61,14 @@ function markClaudeUsedUp() {
   claudeUsedUp = true;
 }
 
+/** Anthropic refused the API key (or, with false, a key check passed). */
+function markClaudeKeyRejected(rejected = true) {
+  if (rejected && !claudeKeyRejected) {
+    console.warn('[claude] the API key was rejected; using the built-in rules. Put a working key in ANTHROPIC_API_KEY and restart.');
+  }
+  claudeKeyRejected = rejected;
+}
+
 /** What is available right now, for new calls and for the page. */
 function status() {
   rollOver();
@@ -66,17 +76,18 @@ function status() {
   return {
     callsLeft,
     voice: !config.sarvamEnabled ? 'off' : sarvamUsedUp ? 'used_up' : callsLeft ? 'on' : 'daily_limit',
-    brain: !config.claudeEnabled ? 'off' : claudeUsedUp ? 'used_up' : callsLeft ? 'on' : 'daily_limit',
+    brain: !config.claudeEnabled ? 'off' : claudeKeyRejected ? 'key_rejected' : claudeUsedUp ? 'used_up' : callsLeft ? 'on' : 'daily_limit',
   };
 }
 
 const sarvamAvailable = () => config.sarvamEnabled && (rollOver(), !sarvamUsedUp);
-const claudeAvailable = () => config.claudeEnabled && (rollOver(), !claudeUsedUp);
+const claudeAvailable = () => config.claudeEnabled && !claudeKeyRejected && (rollOver(), !claudeUsedUp);
 
 module.exports = {
   takeCall,
   markSarvamUsedUp,
   markClaudeUsedUp,
+  markClaudeKeyRejected,
   status,
   sarvamAvailable,
   claudeAvailable,
@@ -85,6 +96,7 @@ module.exports = {
   },
   reset: () => {
     day = '';
+    claudeKeyRejected = false;
     rollOver();
   },
 };

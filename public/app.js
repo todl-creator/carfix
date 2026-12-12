@@ -745,7 +745,7 @@ function finish(agent) {
 function showTransfer(agent) {
   setPhase('transfer');
   if (agent.handoffReason === 'turn_limit') {
-    popup('This demo call reached its limit of 20 replies, so it is being handed to a person. Start a new call to try again.', 'Call limit reached');
+    popup('This demo call reached its limit of replies, so it is being handed to a person. Start a new call to try again.', 'Call limit reached');
   }
   const urgent = agent.handoffReason === 'emergency';
   const badge = $('transferBadge');
@@ -902,9 +902,11 @@ function showEngines() {
   const items = [
     state.cfg.brain !== 'claude'
       ? ['Understanding', 'Built-in rules', 'off']
-      : usedUp(limits.brain)
-        ? ['Understanding', 'Built-in rules · AI limit reached today', 'warn']
-        : ['Understanding', 'Claude', 'on'],
+      : limits.brain === 'key_rejected'
+        ? ['Understanding', 'Built-in rules · Claude key rejected', 'warn']
+        : usedUp(limits.brain)
+          ? ['Understanding', 'Built-in rules · AI limit reached today', 'warn']
+          : ['Understanding', 'Claude', 'on'],
     state.cfg.speech !== 'sarvam'
       ? ['Voice', 'Browser', 'off']
       : usedUp(limits.voice)

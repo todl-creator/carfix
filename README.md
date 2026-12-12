@@ -123,6 +123,7 @@ desk     <- live job card
   - a per-visitor rate limit
   - each call capped at 20 turns and 2 minutes of Sarvam listening
   - `DAILY_AI_CALL_LIMIT`, 30 calls a day by default, and at most 5 of them per visitor (`DAILY_AI_CALLS_PER_VISITOR`), so one person cannot use up the day
+  - `EVENT_MODE=true` for a demo day or judging: everyone on one Wi-Fi shares an IP address, so per-visitor limits would cut the whole room off together. It allows 250 AI calls a day with no real per-visitor cap, 30 turns and 5 minutes of listening per call, and request limits ten times higher. Turn it off afterwards
   - if Sarvam or Claude reports its credit is used up, the app stops using it until the next day
 
   When any limit is reached, the call carries on with the free built-in rules and the browser's voice, and a pop-up tells the caller why. On a local build (localhost, or any address with `?status`), the top of the page shows which engines are on and how many AI calls are left today. Also set a spend limit in the Anthropic console (this project uses $10).
@@ -157,6 +158,10 @@ All optional. See `.env.example`.
 | `SARVAM_TTS_MODEL` + `SARVAM_TTS_SPEAKER` | empty | Force one voice for every language. By default each language uses Sarvam's recommended voice (`bulbul:v4-flash` conversation voices; Tamil on `bulbul:v3` "ritu") |
 | `DAILY_AI_CALL_LIMIT` | `30` | Calls per day that may use the paid APIs |
 | `DAILY_AI_CALLS_PER_VISITOR` | `5` | The most of those one visitor can use in a day |
+| `MAX_TURNS_PER_CALL` | `20` | Turns before a call is handed to a person |
+| `MAX_LISTEN_SEC_PER_CALL` | `120` | Seconds of Sarvam listening per call, then the browser's voice |
+| `RATE_LIMIT_SCALE` | `1` | Multiplies the per-IP request limits |
+| `EVENT_MODE` | `false` | For a demo day: changes the defaults of the five rows above to 250, 250, 30, 300 and 10 |
 | `LOG_TURNS` | on locally, off in production | Print what each caller said to the server log |
 | `TRUST_PROXY` | `false` | Set `true` behind a host's proxy |
 | `BRAND_NAME` | `CarFix` | Name spoken and shown |
@@ -169,14 +174,23 @@ All optional. See `.env.example`.
 npm test
 ```
 
-71 tests cover:
+187 tests cover:
 - whole calls in all five languages, in 10 cities
+- 112 off-script calls a mentor might make (`test/sweep/scenarios.js`): mixed languages, "are you a robot?", two problems at once, haggling, silence, rudeness, prompt injection, wrong numbers. Every reply must be in the caller's script with no gaps or template text
 - callers who change their mind, add a second problem, ask questions, want another time, or go off topic
 - the safety rules (brakes not working in every language, no false alarms on "stuck" or "urgent")
 - pricing and time slots
 - the mechanic's final quote and approval
 - Claude and Sarvam, using stand-ins, so the tests are free and need no keys
 - the server's security (keys never sent, no path tricks, rate limits)
+
+`npm test` uses only the built-in rules, so it is free and works offline. To play the same 112 off-script calls with Claude switched on (uses the key in `.env`; all of them cost about $0.85, and it stops at $3 by default):
+
+```bash
+npm run sweep                    # all of them
+npm run sweep -- hi- ta-fire     # only ids starting with these
+SWEEP_MAX_USD=1 npm run sweep    # a lower spend limit
+```
 
 ## Not built yet
 
@@ -185,4 +199,4 @@ npm test
 - **Real messages.** Quotes and bookings appear in a simulated Messages app. WhatsApp needs Meta business verification, and Indian SMS needs DLT registration.
 - **Interrupting the assistant by voice.** Tap the circle to skip a reply, or type.
 - **Lasting storage.** Calls are kept in memory for 12 hours.
-- **Keeping the free host awake.** The free Render plan sleeps when nobody has visited for a while, so the first visit after that can take about 50 seconds to load.
+- **Keeping the free host awake.** The free Render plan sleeps when nobody has visited for a while, so the first visit after that can take about 50 seconds to load. On finale day (13 Dec 2026), `.github/workflows/keep-awake.yml` pings the link every 10 minutes; set the `CARFIX_URL` repository variable to the live link. A ping fails, and GitHub emails the repo owner, if `/api/health` says Claude or Sarvam is not `on` (rejected key, used-up credit or the daily limit).

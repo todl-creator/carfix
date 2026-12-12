@@ -74,6 +74,19 @@ function detectJob(norm) {
   return null;
 }
 
+// "AC is not cooling and the brakes squeak": split at "and"/commas and find a
+// job in each part, so both problems go into the same visit. Within one part,
+// only the first (most specific) job counts, so "AC service" stays one job.
+const CLAUSE_SPLIT = /[,;.!?।]|\s(?:and also|and|also|plus|aur|और|bhi|ಮತ್ತು|ಹಾಗೂ|மற்றும்|அப்புறம்|మరియు|ఇంకా)\s/i;
+function detectJobs(text) {
+  const codes = [];
+  for (const part of String(text || '').split(CLAUSE_SPLIT)) {
+    const code = detectJob(normalize(part));
+    if (code && !codes.includes(code)) codes.push(code);
+  }
+  return codes.slice(0, 3);
+}
+
 const carMatchers = catalogue.cars.map((c) => ({
   car: c,
   strong: makeList(c.aliases || []),
@@ -94,10 +107,50 @@ function negated(norm, car) {
   return false;
 }
 
+/** Every place a car's name is said, as [{at, end}] in the normalized text. */
+function mentions(norm, car, allowWeak) {
+  const spans = [];
+  for (const alias of [...(car.aliases || []), ...(allowWeak ? car.weakAliases || [] : [])]) {
+    const a = normalize(alias);
+    if (!a) continue;
+    if (isAscii(a)) {
+      const re = new RegExp(`(^|[^a-z0-9])(${escapeRe(a)})(?=$|[^a-z0-9])`, 'g');
+      for (const hit of norm.matchAll(re)) {
+        const at = hit.index + hit[1].length;
+        spans.push({ at, end: at + a.length });
+      }
+    } else {
+      for (let at = norm.indexOf(a); at >= 0; at = norm.indexOf(a, at + 1)) spans.push({ at, end: at + a.length });
+    }
+  }
+  return spans;
+}
+
+/**
+ * Two cars named ("I have a Swift and a Creta, it's the Creta"; "Swift, sorry,
+ * Creta"): the one said last, marked unsure so Claude is asked too. A name
+ * inside a longer one ("Swift" in "Swift Dzire") is not a second car.
+ */
+function lastNamedCar(norm, cands, allowWeak) {
+  const spans = new Map(cands.map((x) => [x, mentions(norm, x.car, allowWeak)]));
+  const all = [...spans.values()].flat();
+  const inside = (s) => all.some((o) => o.at <= s.at && o.end >= s.end && o.end - o.at > s.end - s.at);
+  const own = new Map(cands.map((x) => [x, spans.get(x).filter((s) => !inside(s))]));
+  const real = cands.filter((x) => own.get(x).length);
+  if (real.length < 2) return { m: real[0] || cands[0], unsure: false };
+  const lastAt = (x) => Math.max(...own.get(x).map((s) => s.at));
+  return { m: real.reduce((a, b) => (lastAt(b) > lastAt(a) ? b : a)), unsure: true };
+}
+
 function detectCar(norm, allowWeak = false) {
   const found = carMatchers.filter((m) => m.strong(norm) || (allowWeak && m.weak(norm)));
   if (!found.length) return null;
-  let m = found.find((x) => !negated(norm, x.car));
+  const live = found.filter((x) => !negated(norm, x.car));
+  if (live.length > 1) {
+    const { m, unsure } = lastNamedCar(norm, live, allowWeak);
+    return { name: m.car.name, segment: m.car.segment, known: true, ...(unsure ? { unsure } : {}) };
+  }
+  let m = live[0];
   // Only the car they said "not" to was clear: look again for the one they meant.
   if (!m) m = carMatchers.find((x) => (x.strong(norm) || x.weak(norm)) && !negated(norm, x.car));
   if (!m) return null;
@@ -128,7 +181,7 @@ const findEmergency = makeList([
   'brakes failed', 'brake failure', 'injured', 'hurt',
   'एक्सीडेंट', 'दुर्घटना', 'आग लग', 'ब्रेक फेल', 'पेट्रोल लीक',
   'ಅಪಘಾತ', 'ಆಕ್ಸಿಡೆಂಟ್', 'ಬೆಂಕಿ', 'ಬ್ರೇಕ್ ಫೇಲ್',
-  'விபத்து', 'ஆக்சிடென்ட்', 'ஆக்ஸிடென்ட்', 'தீ பிடி', 'பிரேக் ஃபெயில்',
+  'விபத்து', 'ஆக்சிடென்ட்', 'ஆக்ஸிடென்ட்', 'தீ பிடி', 'தீப்பிடி', 'தீ பற்றி', 'நெருப்பு', 'பிரேக் ஃபெயில்',
   'ప్రమాదం', 'యాక్సిడెంట్', 'మంటలు', 'నిప్పు', 'బ్రేక్ ఫెయిల్',
 ]);
 
@@ -164,6 +217,9 @@ const findHuman = makeList([
 const findComplaint = makeList([
   'complaint', 'complain', 'complaining', 'refund', 'overcharged', 'over charged', 'cheated', 'damaged my',
   'not fixed', 'still not fixed', 'bad service', 'worst service', 'shikayat',
+  'never showed up', 'never came', 'did not come', "didn't come", 'didnt come', 'did not turn up', "didn't turn up", 'didnt turn up',
+  'no show', 'not shown up', 'mechanic nahi aaya', 'koi nahi aaya', 'मैकेनिक नहीं आया', 'कोई नहीं आया',
+  'ಮೆಕ್ಯಾನಿಕ್ ಬರಲಿಲ್ಲ', 'ಯಾರೂ ಬರಲಿಲ್ಲ', 'மெக்கானிக் வரல', 'மெக்கானிக் வரவில்லை', 'யாரும் வரல', 'మెకానిక్ రాలేదు', 'ఎవరూ రాలేదు',
   'शिकायत', 'रिफंड', 'ज़्यादा पैसे', 'ज्यादा पैसे',
   'ಕಂಪ್ಲೇಂಟ್', 'ದೂರು', 'ರಿಫಂಡ್',
   'புகார்', 'கம்ப்ளைன்ட்', 'ரீஃபண்ட்',
@@ -171,9 +227,12 @@ const findComplaint = makeList([
 ]);
 
 const findRepeat = makeList([
-  'repeat', 'again', 'once more', 'say that again', 'phir se', 'fir se', 'dobara',
-  'फिर से', 'दोबारा', 'ಮತ್ತೊಮ್ಮೆ', 'ಮತ್ತೆ ಹೇಳಿ', 'ಇನ್ನೊಮ್ಮೆ', 'மறுபடி', 'திரும்ப', 'இன்னொரு தடவை',
-  'మళ్ళీ', 'మళ్లీ', 'ఇంకోసారి',
+  'repeat', 'again', 'once more', 'say that again', 'come again', 'what did you say', "didn't hear", 'didnt hear', "didn't catch", 'didnt catch',
+  'phir se', 'fir se', 'dobara', 'kya bola', 'kya kaha', 'sunai nahi',
+  'फिर से', 'दोबारा', 'क्या बोला', 'क्या कहा', 'सुनाई नहीं',
+  'ಮತ್ತೊಮ್ಮೆ', 'ಮತ್ತೆ ಹೇಳಿ', 'ಇನ್ನೊಮ್ಮೆ', 'ಇನ್ನೊಂದ್ಸಲ', 'ಇನ್ನೊಂದು ಸಲ', 'ಏನು ಹೇಳಿದ್ರಿ', 'ಕೇಳಿಸಲಿಲ್ಲ', 'innondsala', 'innomme',
+  'மறுபடி', 'திரும்ப', 'இன்னொரு தடவை', 'என்ன சொன்னீங்க', 'கேக்கல', 'கேட்கல',
+  'మళ్ళీ', 'మళ్లీ', 'ఇంకోసారి', 'ఏమన్నారు', 'వినపడలేదు', 'వినిపించలేదు',
 ]);
 
 /* ---------- choosing a garage ---------- */
@@ -205,7 +264,11 @@ const NUMBER_WORDS = [
   ['3', 'three', 'teen', 'तीन', 'ಮೂರು', 'மூன்று', 'மூணு', 'మూడు'],
 ];
 
-function detectChoice(norm) {
+// "Abhi nahi" / "not now": a no, not a vote for the earliest garage.
+const NOT_NOW = /(^|\s)(not now|not today|abhi nahi|abhi nahin|aaj nahi|अभी नहीं|अभी नही|आज नहीं|ಈಗ ಬೇಡ|ಇವತ್ತು ಬೇಡ|இப்போ வேண்டாம்|இன்னைக்கு வேண்டாம்|ఇప్పుడు వద్దు|ఈరోజు వద్దు)(?=\s|$)/g;
+
+function detectChoice(rawNorm) {
+  const norm = rawNorm.replace(NOT_NOW, ' ').trim();
   const tags = [
     findCheapest(norm) && 'cheapest',
     findBestRated(norm) && 'best_rated',
@@ -259,7 +322,21 @@ const YES_WORDS = new Set([
   'ಸರಿ', 'ಓಕೆ', 'ಯೆಸ್', 'ஆம்', 'சரி', 'ஓகே', 'எஸ்', 'సరే', 'ఓకే', 'ఎస్',
 ]);
 
-function detectYesNo(norm) {
+// "Book the second one", "book that": a yes, but only when it is not a question
+// ("which one should I book?").
+const findBook = makeList(['book', 'buk', 'बुक', 'ಬುಕ್', 'புக்', 'బుక్']);
+const NEGATION = /(^|\s)(not|no|dont|never|nahi|nahin|mat|illa|illai|alla|kaadu|vaddu|beda|venda|नहीं|नही|मत|ಬೇಡ|ಅಲ್ಲ|ಇಲ್ಲ|இல்ல|இல்லை|வேண்டாம்|வேணாம்|వద్దు|కాదు|లేదు)(\s|$)/;
+const QUESTION_START = /^(which|what|whats|should|can|could|shall|will|would|do|does|is|are|how|why|when|where|who|kya|kaun|kaunsa|kitna|kab|kyun|क्या|कौन|कौनसा|कितना|कब|क्यों|ಯಾವ|ಏನು|ಯಾರು|ಯಾಕೆ|ಎಷ್ಟು|எந்த|என்ன|யார்|ஏன்|எவ்வளவு|ఏ|ఏమి|ఎవరు|ఎందుకు|ఎంత)(\s|$)/;
+
+/** A question: ends with "?" or its last sentence starts with a question word. */
+function isQuestion(text) {
+  const raw = String(text || '').trim();
+  if (/[?？]$/.test(raw)) return true;
+  const last = raw.split(/[.?!।]/).map((s) => s.trim()).filter(Boolean).pop() || '';
+  return QUESTION_START.test(normalize(last));
+}
+
+function detectYesNo(norm, question = false) {
   let text = ` ${norm} `;
   for (const phrase of NOT_A_REFUSAL) text = text.split(` ${phrase} `).join(' ');
   text = text.trim();
@@ -267,6 +344,8 @@ function detectYesNo(norm) {
   // A refusal always wins, so we never book by mistake.
   if (findNo(text) || words.some((w) => NO_WORDS.has(w))) return 'no';
   if (findYes(text) || words.some((w) => YES_WORDS.has(w))) return 'yes';
+  // "Not Kaveri, book Nandi": with a "not" in it, check the garage before booking.
+  if (!question && findBook(text) && !NEGATION.test(text)) return 'yes';
   return null;
 }
 
@@ -274,6 +353,8 @@ function detectYesNo(norm) {
 
 const NON_ANSWERS = makeList([
   "don't know", 'dont know', 'not sure', 'what', 'sorry', 'pardon', 'pata nahi', 'maloom nahi',
+  'wait', 'hold on', 'one second', 'one minute', 'ek minute', 'ruko', 'hello', 'are you', 'who are', 'who is', 'is this', 'can you',
+  'रुको', 'एक मिनट', 'हैलो', 'ಒಂದು ನಿಮಿಷ', 'ಹಲೋ', 'ஒரு நிமிஷம்', 'ஹலோ', 'ఒక్క నిమిషం', 'హలో',
   'पता नहीं', 'मालूम नहीं', 'ಗೊತ್ತಿಲ್ಲ', 'தெரியல', 'தெரியாது', 'తెలియదు',
 ]);
 
@@ -297,12 +378,37 @@ const FILLERS = [
  */
 function freeTextAnswer(text) {
   const norm = normalize(text);
-  if (!norm || NON_ANSWERS(norm) || norm.split(' ').length > 5) return null;
+  if (!norm || NON_ANSWERS(norm) || isQuestion(text) || norm.split(' ').length > 5) return null;
   let out = norm;
   for (let pass = 0; pass < 2; pass++) for (const re of FILLERS) out = out.replace(re, '').trim();
   out = out.slice(0, 40).trim();
   if (!out) return null;
-  return isAscii(out) ? out.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : out;
+  if (!isAscii(out)) return out;
+  // Keep the caller's own spelling for "BMW X1", "MG ZS"; capitalise the rest.
+  const said = new Map(String(text).split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => [w.toLowerCase(), w]));
+  return out
+    .split(' ')
+    .map((w) => {
+      const orig = said.get(w) || '';
+      return /[A-Z].*[A-Z]|[A-Za-z]\d|\d[A-Za-z]/.test(orig) ? orig : w.replace(/^[a-z]/, (c) => c.toUpperCase());
+    })
+    .join(' ');
+}
+
+/* ---------- asking for a language ---------- */
+
+const LANGUAGE_NAMES = [
+  ['en', makeList(['english', 'angrezi', 'इंग्लिश', 'अंग्रेज़ी', 'अंग्रेजी', 'ಇಂಗ್ಲಿಷ್', 'ஆங்கிலம்', 'இங்கிலீஷ்', 'ఇంగ్లీష్', 'ఇంగ్లిష్'])],
+  ['hi', makeList(['hindi', 'हिंदी', 'हिन्दी', 'ಹಿಂದಿ', 'ஹிந்தி', 'இந்தி', 'హిందీ'])],
+  ['kn', makeList(['kannada', 'कन्नड़', 'कन्नड', 'ಕನ್ನಡ', 'கன்னடம்', 'కన్నడ'])],
+  ['ta', makeList(['tamil', 'तमिल', 'ತಮಿಳು', 'ತಮಿಳ', 'தமிழ்', 'தமிழ', 'తమిళం', 'తమిళ'])],
+  ['te', makeList(['telugu', 'तेलुगु', 'ತೆಲುಗು', 'தெலுங்கு', 'తెలుగు'])],
+];
+
+/** The one language the caller named ("in English please"), or null. */
+function detectLanguageAsked(norm) {
+  const named = LANGUAGE_NAMES.filter(([, find]) => find(norm)).map(([id]) => id);
+  return named.length === 1 ? named[0] : null;
 }
 
 /* ---------- changing your mind, questions, off-topic, times ---------- */
@@ -349,6 +455,13 @@ const FAQ_LISTS = [
   ['time', makeList(['how long', 'how much time', 'kitna time', 'kitni der', 'kitna samay', 'कितना समय', 'कितनी देर', 'ಎಷ್ಟು ಸಮಯ', 'ಎಷ್ಟು ಹೊತ್ತು', 'எவ்வளவு நேரம்', 'ఎంత సమయం', 'ఎంత సేపు'])],
   ['pickup', makeList(['pick up the car', 'pickup', 'take the car', 'workshop', 'le jaoge', 'le jayenge', 'वर्कशॉप', 'ले जाएंगे', 'ವರ್ಕ್‌ಶಾಪ್', 'ತೆಗೆದುಕೊಂಡು ಹೋಗ', 'வொர்க்ஷாப்', 'எடுத்துட்டு போவீங்களா', 'వర్క్‌షాప్', 'తీసుకెళ్తారా'])],
   ['garages', makeList(['which garage', 'who are the garages', 'trust', 'reliable', 'genuine', 'kaun sa garage', 'भरोसा', 'कौन सा गैराज', 'ನಂಬಿಕೆ', 'ಯಾವ ಗ್ಯಾರೇಜ್', 'நம்பலாமா', 'எந்த கேரேஜ்', 'నమ్మకం', 'ఏ గ్యారేజ్'])],
+  ['about', makeList([
+    'are you a robot', 'are you a bot', 'are you human', 'are you a human', 'are you real', 'are you ai', 'are you an ai', 'is this a robot', 'is this ai',
+    'is this a recording', 'who is this', 'who are you', 'who is speaking', 'what is your name', 'whats your name', 'your name',
+    'kaun bol raha', 'kaun bol rahi', 'aap kaun', 'robot ho', 'कौन बोल रहा', 'कौन बोल रही', 'आप कौन', 'रोबोट',
+    'ನೀವು ಯಾರು', 'ಯಾರು ಮಾತಾಡ್ತಿರೋದು', 'ರೋಬೋಟ್', 'நீங்க யாரு', 'நீங்கள் யார்', 'யார் பேசுறது', 'ரோபோ',
+    'మీరు ఎవరు', 'ఎవరు మాట్లాడుతున్నారు', 'రోబో',
+  ])],
   ['visit', makeList(['what happens', 'what will the mechanic do', 'what will he do', 'kya karega', 'kya karenge', 'क्या करेंगे', 'ಏನು ಮಾಡುತ್ತಾರೆ', 'என்ன பண்ணுவாங்க', 'ఏం చేస్తారు'])],
 ];
 
@@ -357,6 +470,17 @@ const findOffTopic = makeList([
   'cricket', 'ipl', 'movie', 'film', 'song', 'joke', 'weather', 'politics', 'election', 'recipe', 'homework',
   'bitcoin', 'share price', 'stock market', 'horoscope', 'write a poem', 'tell me a story',
   'क्रिकेट', 'फिल्म', 'गाना', 'मौसम', 'चुनाव', 'ಕ್ರಿಕೆಟ್', 'ಸಿನಿಮಾ', 'ಹಾಡು', 'ಹವಾಮಾನ', 'கிரிக்கெட்', 'படம்', 'பாட்டு', 'வானிலை', 'క్రికెట్', 'సినిమా', 'పాట', 'వాతావరణం',
+]);
+
+// Annoyed with the assistant or the call (not the car): say sorry; twice, a person takes over.
+const findFrustrated = makeList([
+  'useless', 'you are stupid', 'you idiot', 'idiot', 'stupid bot', 'waste of time', 'wasting my time', 'not listening',
+  'are you deaf', 'rubbish', 'nonsense', 'taking too long', 'annoying', 'irritating', 'frustrating',
+  'bekaar', 'bekar', 'bakwas', 'pagal', 'bewakoof', 'dimag kharab', 'sun nahi rahe', 'sun hi nahi',
+  'बेकार', 'बकवास', 'पागल', 'बेवकूफ', 'दिमाग खराब', 'सुन नहीं रहे', 'सुन ही नहीं',
+  'ಪ್ರಯೋಜನ ಇಲ್ಲ', 'ಉಪಯೋಗ ಇಲ್ಲ', 'ತಲೆ ಕೆಡಿಸ', 'ಹುಚ್ಚ', 'ಕೇಳಿಸ್ಕೊಳ್ತಾ ಇಲ್ಲ', 'ವೇಸ್ಟ್',
+  'உபயோகம் இல்ல', 'பிரயோஜனம் இல்ல', 'பைத்திய', 'முட்டாள்', 'கேக்கவே இல்ல', 'வேஸ்ட்', 'டைம் வேஸ்ட்',
+  'పనికిరాని', 'ఉపయోగం లేదు', 'పిచ్చి', 'వినడం లేదు', 'వేస్ట్', 'టైమ్ వేస్ట్',
 ]);
 
 // Attempts to change the assistant's rules: never followed, whatever else is said.
@@ -393,6 +517,7 @@ function detectIntents(norm, step) {
     faq: (FAQ_LISTS.find(([, find]) => find(norm)) || [null])[0],
     offTopic: !!findOffTopic(norm) || !!findAttack(norm),
     attack: !!findAttack(norm),
+    frustrated: !!findFrustrated(norm),
     // Times only matter once a garage has been offered.
     timeDay: step === 'choose' ? timeDay : null,
     timePart: step === 'choose' ? timePart : null,
@@ -409,6 +534,8 @@ function detectIntents(norm, step) {
 function ruleUnderstand(text, step) {
   const norm = normalize(text);
   const job = detectJob(norm);
+  const jobs = detectJobs(text);
+  const question = isQuestion(text);
   const brakesGone = BRAKES_GONE.some((re) => re.test(norm));
   return {
     norm,
@@ -416,13 +543,17 @@ function ruleUnderstand(text, step) {
     emergency: !!findEmergency(norm) || brakesGone || (step !== 'car' && step !== 'area' && step !== 'city' && !!findStranded(norm)),
     complaint: !!findComplaint(norm),
     wantsHuman: !!findHuman(norm),
-    repeat: step !== 'problem' && !!findRepeat(norm),
+    // "Phir se" can also mean the fault came back: while asking for the problem, only without one.
+    repeat: !!findRepeat(norm) && (step !== 'problem' || !job),
     jobCodes: job ? [job] : [],
+    problems: jobs.length > 1 ? jobs : [], // more than one problem said at once
+    question,
+    languageAsked: detectLanguageAsked(norm),
     confidence: job ? 'medium' : 'low',
     car: detectCar(norm, step === 'car'),
     area: detectArea(norm),
     choice: step === 'choose' ? detectChoice(norm) : null,
-    yesNo: step === 'choose' ? detectYesNo(norm) : null,
+    yesNo: step === 'choose' ? detectYesNo(norm, question) : null,
     ...detectIntents(norm, step),
     source: 'rules',
   };
@@ -432,6 +563,9 @@ module.exports = {
   normalize,
   detectScript,
   detectJob,
+  detectJobs,
+  isQuestion,
+  detectLanguageAsked,
   detectCar,
   detectArea,
   detectCity,

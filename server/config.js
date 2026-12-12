@@ -27,6 +27,7 @@ const num = (name, fallback) => {
 };
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EVENT = /^(1|true|yes)$/i.test(str('EVENT_MODE'));
 
 const config = {
   port: num('PORT', 3000),
@@ -50,9 +51,16 @@ const config = {
   ttsSpeaker: str('SARVAM_TTS_SPEAKER'),
   sarvamTimeoutMs: num('SARVAM_TIMEOUT_MS', 15000),
 
-  // Protects the keys' credits when the live link is public.
-  dailyAiCallLimit: num('DAILY_AI_CALL_LIMIT', 30),
-  dailyAiCallsPerVisitor: num('DAILY_AI_CALLS_PER_VISITOR', 5), // so one visitor cannot use up everyone's calls
+  // Protects the keys' credits when the live link is public. EVENT_MODE is for
+  // a demo day or judging: many people share one Wi-Fi (one IP address), so
+  // per-visitor limits are lifted and request limits raised; the daily cap and
+  // the providers' own credit limits still protect the spend.
+  eventMode: EVENT,
+  dailyAiCallLimit: num('DAILY_AI_CALL_LIMIT', EVENT ? 250 : 30),
+  dailyAiCallsPerVisitor: num('DAILY_AI_CALLS_PER_VISITOR', EVENT ? 250 : 5), // so one visitor cannot use up everyone's calls
+  rateLimitScale: num('RATE_LIMIT_SCALE', EVENT ? 10 : 1), // multiplies the per-IP request limits in limits.js
+  maxTurns: num('MAX_TURNS_PER_CALL', EVENT ? 30 : 20), // a call cannot run on and on
+  maxListenSec: num('MAX_LISTEN_SEC_PER_CALL', EVENT ? 300 : 120), // Sarvam listening per call; then the browser's voice
   logTurns: process.env.LOG_TURNS ? /^(1|true|yes)$/i.test(process.env.LOG_TURNS) : process.env.NODE_ENV !== 'production',
 };
 

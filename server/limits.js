@@ -6,12 +6,19 @@
  * requests per group that refills over time.
  */
 
-const GROUPS = {
+const config = require('./config');
+
+// Per IP address. At an event, many phones share one Wi-Fi address, so
+// RATE_LIMIT_SCALE (10 in EVENT_MODE) raises every limit together.
+const BASE = {
   start: { capacity: 12, perMinute: 2 }, // new calls
   turn: { capacity: 120, perMinute: 30 }, // things said on a call
   audio: { capacity: 120, perMinute: 30 }, // speech to text and text to speech
   desk: { capacity: 240, perMinute: 120 }, // service desk refreshes
 };
+const GROUPS = Object.fromEntries(
+  Object.entries(BASE).map(([name, r]) => [name, { capacity: r.capacity * config.rateLimitScale, perMinute: r.perMinute * config.rateLimitScale }]),
+);
 
 const buckets = new Map();
 

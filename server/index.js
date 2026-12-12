@@ -3,7 +3,7 @@
 /**
  * Web server. Plain Node, one small dependency (the Claude SDK).
  *
- *   GET  /api/health                 {"ok": true}
+ *   GET  /api/health                 {ok, claude, voice}: 'on' when that engine works
  *   GET  /api/config                 brand, languages, which brain and voice are on
  *   POST /api/call/start             {lang, deskId}         -> greeting
  *   POST /api/call/stt?callId=       16 kHz WAV audio       -> {text, lang}
@@ -29,6 +29,7 @@ const call = require('./call');
 const speech = require('./speech');
 const limits = require('./limits');
 const budget = require('./budget');
+const brain = require('./brain');
 const { LANGUAGES } = require('./phrases');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -173,13 +174,23 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+let lastKeyCheck = 0;
+
 async function route(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
   const q = (name) => url.searchParams.get(name) || '';
   const is = (method, p) => req.method === method && pathname === p;
 
-  if (is('GET', '/api/health')) return sendJson(res, 200, { ok: true });
+  if (is('GET', '/api/health')) {
+    // A rejected key stays off until a check passes; look again at most once a minute.
+    if (budget.status().brain === 'key_rejected' && Date.now() - lastKeyCheck > 60_000) {
+      lastKeyCheck = Date.now();
+      await brain.checkKey();
+    }
+    const { brain: claude, voice } = budget.status();
+    return sendJson(res, 200, { ok: true, claude, voice });
+  }
 
   if (is('GET', '/api/config')) {
     return sendJson(res, 200, {
@@ -356,6 +367,14 @@ function start(port = config.port) {
           ? `Voice: Sarvam (${config.sttModel} listening, a recommended voice per language speaking).`
           : "Voice: the browser's own speech (set SARVAM_API_KEY for Sarvam).",
       );
+      console.log(
+        `Limits${config.eventMode ? ' (EVENT_MODE)' : ''}: ${config.dailyAiCallLimit} AI calls a day, ${config.dailyAiCallsPerVisitor} per visitor, ` +
+          `${config.maxTurns} turns and ${config.maxListenSec}s of listening per call, request limits x${config.rateLimitScale}.`,
+      );
+      brain.checkKey().then((state) => {
+        if (state === 'ok') console.log('Claude key checked: it works.');
+        if (state === 'unreachable') console.warn('Could not reach Anthropic to check the Claude key; calls will still try Claude.');
+      });
       resolve(server);
     });
   });

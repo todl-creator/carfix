@@ -1,0 +1,34 @@
+# Keeps the free Render instance awake on finale day (Sunday 13 Dec 2026,
+# 7:30 am to 9 pm IST), so a mentor never waits ~50 seconds for it to wake up.
+# The cron only matches that one day, so it stops by itself. A run fails, and
+# GitHub emails the repo owner, if Claude or Sarvam stops working (a rejected
+# key, used-up credit, or the daily AI-call limit reached).
+# Set the live link once in GitHub: Settings > Secrets and variables > Actions >
+# Variables > New repository variable: CARFIX_URL = https://your-app.onrender.com
+name: Keep live link awake
+
+on:
+  schedule:
+    - cron: "*/10 2-15 13 12 *" # every 10 minutes, 02:00-15:59 UTC on 13 Dec
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping the health check
+        env:
+          CARFIX_URL: ${{ vars.CARFIX_URL }}
+        run: |
+          if [ -z "$CARFIX_URL" ]; then
+            echo "Set the CARFIX_URL repository variable to the live link."
+            exit 0
+          fi
+          health=$(curl -fsS --max-time 90 --retry 2 "${CARFIX_URL%/}/api/health")
+          echo "$health"
+          # Fail (GitHub emails the repo owner) if Claude or Sarvam is not working.
+          echo "$health" | jq -e '.claude == "on" and .voice == "on"' > /dev/null \
+            || { echo "::error::Claude or Sarvam is not on: $health"; exit 1; }

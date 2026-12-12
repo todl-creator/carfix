@@ -26,8 +26,8 @@ const budget = require('./budget');
 const MAX_MISSES = 2; // failed attempts at one question before a person takes over
 const MAX_SILENCES = 3;
 const MAX_FOLLOW_UPS = 2;
-const MAX_TURNS = 20; // a public demo call cannot run on and on
-const MAX_LISTEN_SEC = 120; // Sarvam listening per call; then the browser's own voice
+const MAX_TURNS = config.maxTurns; // a public demo call cannot run on and on
+const MAX_LISTEN_SEC = config.maxListenSec; // Sarvam listening per call; then the browser's own voice
 const ACTIVE_TTL_MS = 30 * 60 * 1000;
 const KEEP_MS = 12 * 60 * 60 * 1000;
 const MAX_CALLS = 1000;
@@ -87,6 +87,7 @@ function createCall({ lang, deskId, visitor }) {
     job: null,
     jobs: [], // every problem to fix in this visit; job is the first
     offTopic: 0,
+    frustrated: 0,
     prefix: '',
     confidence: null,
     causes: null,
@@ -99,6 +100,7 @@ function createCall({ lang, deskId, visitor }) {
     inbox: [],
     understoodBy: null,
     claudeMs: [],
+    claudeTokens: {}, // input, cacheRead, cacheWrite, output: what this call cost in Claude
     lastQuestion: '',
   };
   calls.set(call.id, call);
@@ -253,6 +255,7 @@ const HANDOFF_PHRASE = {
   no_coverage: 'handoffNoCoverage',
   turn_limit: 'handoffUnsure',
   off_topic: 'handoffOffTopic',
+  frustrated: 'handoffFrustrated',
 };
 
 const ENGLISH_NAMES = { en: 'English', hi: 'Hindi', kn: 'Kannada', ta: 'Tamil', te: 'Telugu' };
@@ -285,15 +288,16 @@ function missOrAsk(call, key, values = {}) {
 }
 
 function acceptJob(call, codes, u) {
-  const code = codes[0];
-  call.jobCodes = codes;
+  // "The AC is not cooling and the brakes squeak": both go into one visit.
+  const jobs = u.problems && u.problems.length > 1 ? u.problems.slice(0, MAX_JOBS) : [codes[0]];
+  const code = jobs[0];
+  call.jobCodes = jobs.length > 1 ? jobs : codes;
   call.job = code;
-  call.jobs = [code];
+  call.jobs = jobs;
   call.confidence = u.confidence;
   call.misses = 0;
-  if (pricing.getJob(code).kind === 'inspect') {
-    call.causes = u.likelyCauses || pricing.jobCauses(code, call.lang) || null;
-  }
+  const inspect = jobs.find((c) => pricing.getJob(c).kind === 'inspect');
+  if (inspect) call.causes = u.likelyCauses || pricing.jobCauses(inspect, call.lang) || null;
   return continueAfterProblem(call);
 }
 
@@ -409,7 +413,10 @@ function resolveCar(fromClaude, fromRules) {
   const claudeCar = fromClaude ? rules.detectCar(rules.normalize(fromClaude), true) : null;
   // Claude hears "a Creta, not a Swift"; a known car from Claude wins over the rules.
   if (claudeCar) return claudeCar;
-  if (fromRules) return fromRules;
+  if (fromRules) {
+    const { unsure, ...car } = fromRules;
+    return car;
+  }
   if (!fromClaude) return null;
   return { name: fromClaude, segment: pricing.catalogue.defaultSegment, known: false };
 }
@@ -458,6 +465,9 @@ function resolveArea(fromClaude, fromRules, text = '', step = '') {
   const city = cityIn(text) || cityIn(fromClaude);
   // An area we know, in the city the caller named (or no city named).
   if (fromRules && (!city || city === fromRules.city)) return fromRules;
+  // Claude's "Anna Nagar, Chennai" is the Anna Nagar we know.
+  const known = fromClaude ? rules.detectArea(rules.normalize(fromClaude)) : null;
+  if (known && (!city || city === known.city)) return known;
   if (city) {
     // "Indira Nagar, Lucknow" is not Bangalore's Indiranagar: keep it as said.
     const said = fromClaude || (step === 'area' ? rules.freeTextAnswer(text) : null);
@@ -472,7 +482,8 @@ function merge(r, ai, step, text) {
     emergency: r.emergency || !!ai?.emergency,
     complaint: r.complaint || !!ai?.complaint,
     wantsHuman: r.wantsHuman || !!ai?.wantsHuman,
-    repeat: step !== 'problem' && (r.repeat || !!ai?.repeat),
+    // Claude may copy the problem from earlier into a "say that again" turn, so the rules decide if a problem was said.
+    repeat: (r.repeat || !!ai?.repeat) && (step !== 'problem' || !r.jobCodes.length),
     jobCodes: ai?.jobCodes?.length ? ai.jobCodes : r.jobCodes,
     confidence: ai ? ai.confidence : r.confidence,
     followUp: ai?.followUp || null,
@@ -490,8 +501,11 @@ function merge(r, ai, step, text) {
     addProblem: ai?.intent === 'add_problem' || (r.addProblem && ai?.intent !== 'change_problem'),
     goBack: r.goBack || ai?.intent === 'go_back',
     faq: ai ? (ai.intent === 'question' ? ai.faq : null) || r.faq : r.faq,
+    problems: ai ? (ai.problems && ai.problems.length > 1 ? ai.problems : []) : r.problems,
     // Either ear can spot an attempt to drag the call off topic.
     offTopic: r.offTopic || ai?.intent === 'off_topic',
+    // Claude can tell "you are useless" from "the AC is useless"; the word list is the backup.
+    frustrated: ai ? ai.frustrated === true : r.frustrated,
     attack: r.attack,
     timeDay: step === 'choose' ? ai?.timeDay ?? r.timeDay : null,
     timePart: step === 'choose' ? ai?.timePart || r.timePart : null,
@@ -533,7 +547,7 @@ function followLanguage(call, detected, text) {
  */
 function needsClaude(step, r) {
   if (r.emergency || r.complaint || r.wantsHuman) return false;
-  if (step === 'car') return !r.car;
+  if (step === 'car') return !r.car || Boolean(r.car.unsure);
   if (step === 'area') return !r.area;
   if (step === 'city') return false; // the city list answers this
   if (step === 'choose') return !(r.yesNo || r.choice);
@@ -549,8 +563,9 @@ function needsClaude(step, r) {
  */
 /* ---------- turns that are not a plain answer ---------- */
 
-const FAQ_PHRASE = { fee: 'faqFee', visit: 'faqVisit', final: 'faqFinal', time: 'faqTime', pickup: 'faqPickup', pay: 'faqPay', garages: 'faqGarages' };
+const FAQ_PHRASE = { fee: 'faqFee', visit: 'faqVisit', final: 'faqFinal', time: 'faqTime', pickup: 'faqPickup', pay: 'faqPay', garages: 'faqGarages', about: 'faqAbout' };
 const MAX_OFF_TOPIC = 2;
+const MAX_FRUSTRATED = 2;
 const MAX_JOBS = 3;
 
 /** Say something, then the question we were waiting on, without losing our place. */
@@ -580,6 +595,13 @@ function sideTurn(call, u, text) {
   const { lang } = call;
   const useful = u.jobCodes.length || u.car || u.area || u.yesNo || u.choice;
 
+  // "You are useless": say sorry and carry on; the second time, a person takes over.
+  if (u.frustrated && !useful && !u.attack) {
+    call.frustrated += 1;
+    if (call.frustrated >= MAX_FRUSTRATED) return handoff(call, 'frustrated');
+    return sayThenAgain(call, say(lang, 'sorryFrustrated'));
+  }
+
   // Guardrail: only car repair and this booking. Redirect once, then support.
   if (u.offTopic && (!useful || u.attack)) {
     call.offTopic += 1;
@@ -590,7 +612,7 @@ function sideTurn(call, u, text) {
   // A question about how the service works: a fixed, approved answer.
   if (u.faq && !u.yesNo && !u.choice && !(call.step === 'problem' && u.jobCodes.length)) {
     call.misses = 0;
-    return sayThenAgain(call, say(lang, FAQ_PHRASE[u.faq], { fee: pricing.catalogue.inspectionFee }));
+    return sayThenAgain(call, say(lang, FAQ_PHRASE[u.faq], { fee: pricing.catalogue.inspectionFee, brand: config.brand }));
   }
 
   // Go back one question.
@@ -734,8 +756,15 @@ async function handleTurn(callId, rawText, heardLang = null) {
   if (ai) call.understoodBy = 'claude';
   else if (!call.understoodBy) call.understoodBy = 'rules';
   if (ai?.ms) call.claudeMs.push(ai.ms);
+  if (ai?.usage) for (const [k, v] of Object.entries(ai.usage)) call.claudeTokens[k] = (call.claudeTokens[k] || 0) + v;
 
   followLanguage(call, ai?.language || heardLang || r.language, text);
+  // "Can we talk in English?", "ಕನ್ನಡದಲ್ಲಿ ಮಾತಾಡಿ": the language they ask for, whatever they spoke it in.
+  if (r.languageAsked && r.languageAsked !== call.lang && LANGUAGE_IDS.includes(r.languageAsked)) {
+    call.lang = r.languageAsked;
+    if (!call.languagesHeard.includes(call.lang)) call.languagesHeard.push(call.lang);
+    if (call.quote) call.quote = pricing.relabelQuote(call.quote, call.lang);
+  }
   const u = merge(r, ai, call.step, text);
 
   // Safety exits come before anything else.
@@ -764,6 +793,8 @@ async function handleTurn(callId, rawText, heardLang = null) {
       if (call.jobCodes.length) return acceptJob(call, call.jobCodes, u); // the best guess from before the follow-up
       // A real car problem that fits no job: send a mechanic to look.
       if (call.followUps > 0 && call.problemSummary) return acceptJob(call, ['GEN-INSPECT'], u);
+      // They gave the car or the place first: keep it and ask for the problem, without counting a miss.
+      if (u.car || u.area) return ask(call, say(call.lang, 'askProblemNext'));
       return missOrAsk(call, 'askProblemAgain');
     }
 
